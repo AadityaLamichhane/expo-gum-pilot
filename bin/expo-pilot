@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve symlinks portably across Linux & macOS
+SCRIPT_REALPATH="$(node -e 'const fs = require("node:fs"); console.log(fs.realpathSync(process.argv[1]));' "$0")"
+PILOT_ROOT="$(cd "$(dirname "$SCRIPT_REALPATH")/.." && pwd)"
+
+REPO_DIR="$(pwd)"
+REMOTE_NAME="${UPSTREAM_REMOTE:-}"
+BRANCH_NAME="${UPSTREAM_BRANCH:-development}"
+CI_MODE=false
+DRY_RUN=false
+NO_FETCH_NETWORK=false
+JSON_OUT=false
+
+usage() {
+  cat <<EOF
+expo-pilot — Interactive Gum CLI & Deterministic Native-Change Linter for Expo
+
+Usage:
+  expo-pilot [options]
+
+Options:
+  --repo <dir>         Path to target Expo repository (default: current directory)
+  --remote <name>      Upstream git remote name (default: auto-detect 'upstream' or fork parent)
+  --branch <name>      Upstream branch to fetch & compare (default: development)
+  --dry-run            Preview version bumps and EAS Build command without modifying files or building
+  --no-fetch           Use already-fetched local remote refs without hitting the network
+  --ci                 Run non-interactively (Fetch + Deterministic Lint + Non-Deterministic Check)
+  --json               Output JSON report in --ci mode
+  -h, --help           Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --repo)
+      REPO_DIR="$2"
+      shift 2
+      ;;
+    --remote)
+      REMOTE_NAME="$2"
+      shift 2
+      ;;
+    --branch)
+      BRANCH_NAME="$2"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=true
+      shift
+      ;;
+    --no-fetch)
+      NO_FETCH_NETWORK=true
+      shift
+      ;;
+    --ci)
+      CI_MODE=true
+      shift
+      ;;
+    --json)
+      JSON_OUT=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+REPO_DIR="$(cd "$REPO_DIR" && pwd)"
+
+if [[ ! -d "$REPO_DIR/.git" ]] && ! git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "Error: '$REPO_DIR' is not a git repository. Run expo-pilot inside your Expo project or pass --repo /path/to/app." >&2
+  exit 1
+fi
+
+BASE_REF="$(git -C "$REPO_DIR" rev-parse HEAD)"
+
+# ---------------------------------------------------------------------------
+# Headless / Scheduled / CI Mode (--ci)
+# ---------------------------------------------------------------------------
+if [[ "$CI_MODE" == "true" ]]; then
+  FETCH_ARGS=(--repo "$REPO_DIR" --branch "$BRANCH_NAME")
+  [[ -n "$REMOTE_NAME" ]] && FETCH_ARGS+=(--remote "$REMOTE_NAME")
+  [[ "$NO_FETCH_NETWORK" == "true" ]] && FETCH_ARGS+=(--no-fetch)
+
+  FETCH_JSON="$(node "$PILOT_ROOT/src/git-upstream.mjs" "${FETCH_ARGS[@]}" --json)"
+  TARGET_REF="$(node -e 'console.log(JSON.parse(process.argv[1]).targetRef)' "$FETCH_JSON")"
+
+  if [[ "$JSON_OUT" == "true" ]]; then
+    NATIVE_JSON="$(node "$PILOT_ROOT/src/native-lint.mjs" --repo "$REPO_DIR" --base "$BASE_REF" --target "$TARGET_REF" --json)"
+    NONDET_JSON="$(node "$PILOT_ROOT/src/nondeterministic.mjs" --repo "$REPO_DIR" --base "$BASE_REF" --target "$TARGET_REF" --json)"
+    node -e '
+      console.log(JSON.stringify({
+        fetch: JSON.parse(process.argv[1]),
+        deterministicNativeLint: JSON.parse(process.argv[2]),
+        nonDeterministicChecks: JSON.parse(process.argv[3])
+      }, null, 2));
+    ' "$FETCH_JSON" "$NATIVE_JSON" "$NONDET_JSON"
+  else
+    echo "================================================================"
+    echo " 1. Upstream Fetch"
+    echo "================================================================"
+    node "$PILOT_ROOT/src/git-upstream.mjs" "${FETCH_ARGS[@]}" --no-fetch
+    echo ""
+    echo "================================================================"
+    echo " 2. Deterministic Native-Change Lint"
+    echo "================================================================"
+    node "$PILOT_ROOT/src/native-lint.mjs" --repo "$REPO_DIR" --base "$BASE_REF" --target "$TARGET_REF"
+    echo ""
+    echo "================================================================"
+    echo " 3. Non-Deterministic Change Checks"
+    echo "================================================================"
+    node "$PILOT_ROOT/src/nondeterministic.mjs" --repo "$REPO_DIR" --base "$BASE_REF" --target "$TARGET_REF"
+  fi
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Interactive Charm Gum CLI Mode
+# ---------------------------------------------------------------------------
+if ! command -v gum >/dev/null 2>&1; then
+  echo "Error: Charm 'gum' is not installed. Run '$PILOT_ROOT/install.sh' or install gum (https://github.com/charmbracelet/gum)." >&2
+  exit 1
+fi
+
+APP_SUMMARY="$(node "$PILOT_ROOT/src/version-manager.mjs" --repo "$REPO_DIR" --inspect 2>/dev/null || echo "Expo Repository (no app.json detected at root)")"
+CURRENT_BRANCH="$(git -C "$REPO_DIR" symbolic-ref --short HEAD 2>/dev/null || git -C "$REPO_DIR" rev-parse --short HEAD)"
+
+gum style \
+  --border double \
+  --border-foreground 212 \
+  --padding "1 2" \
+  --margin "1 0" \
+  "🚀 Expo Gum Pilot — Native Lint & Release Builder" \
+  "App:      $APP_SUMMARY" \
+  "Repo:     $REPO_DIR (branch: $CURRENT_BRANCH)" \
+  "Upstream: ${REMOTE_NAME:-auto (upstream/origin)}/$BRANCH_NAME$( [[ "$DRY_RUN" == "true" ]] && echo "  [DRY-RUN]" || true )"
+
+STEP_FETCH="1. Fetch upstream '$BRANCH_NAME' branch"
+STEP_DETERMINISTIC="2. Deterministic lint (package.json & native crash check)"
+STEP_NONDET="3. Non-deterministic check (Gemini AI diff + TS/ESLint/Expo Doctor)"
+
+gum style --foreground 99 --bold "Select verification steps to run (Space to check/uncheck, Enter to continue):"
+SELECTED_STEPS="$(
+  gum choose \
+    --no-limit \
+    --selected="$STEP_FETCH,$STEP_DETERMINISTIC,$STEP_NONDET" \
+    "$STEP_FETCH" \
+    "$STEP_DETERMINISTIC" \
+    "$STEP_NONDET" || true
+)"
+
+TARGET_REF="${REMOTE_NAME:-upstream}/$BRANCH_NAME"
+if ! git -C "$REPO_DIR" rev-parse --verify "$TARGET_REF" >/dev/null 2>&1; then
+  if git -C "$REPO_DIR" rev-parse --verify "origin/$BRANCH_NAME" >/dev/null 2>&1; then
+    TARGET_REF="origin/$BRANCH_NAME"
+  fi
+fi
+
+# --- Step 1: Fetch Upstream ---
+if grep -Fq "$STEP_FETCH" <<<"$SELECTED_STEPS"; then
+  gum style --border rounded --border-foreground 63 --padding "0 2" --margin "1 0 0 0" "Step 1 · Fetching upstream '$BRANCH_NAME'"
+  FETCH_ARGS=(--repo "$REPO_DIR" --branch "$BRANCH_NAME")
+  [[ -n "$REMOTE_NAME" ]] && FETCH_ARGS+=(--remote "$REMOTE_NAME")
+  [[ "$NO_FETCH_NETWORK" == "true" ]] && FETCH_ARGS+=(--no-fetch)
+
+  FETCH_JSON="$(node "$PILOT_ROOT/src/git-upstream.mjs" "${FETCH_ARGS[@]}" --json)"
+  TARGET_REF="$(node -e 'console.log(JSON.parse(process.argv[1]).targetRef)' "$FETCH_JSON")"
+  BEHIND_COUNT="$(node -e 'console.log(JSON.parse(process.argv[1]).behind)' "$FETCH_JSON")"
+
+  node "$PILOT_ROOT/src/git-upstream.mjs" "${FETCH_ARGS[@]}" --no-fetch
+
+  if [[ "$BEHIND_COUNT" -gt 0 && "$DRY_RUN" == "false" ]]; then
+    if gum confirm "Merge '$TARGET_REF' ($BEHIND_COUNT incoming commit(s)) into '$CURRENT_BRANCH' after inspecting?" --default=false --affirmative="Merge into $CURRENT_BRANCH" --negative="Inspect Only (Keep HEAD)"; then
+      git -C "$REPO_DIR" merge --no-edit "$TARGET_REF"
+      gum style --foreground 42 "✓ Merged $TARGET_REF into $CURRENT_BRANCH (diff baseline kept at pre-merge ${BASE_REF:0:7})."
+    fi
+  fi
+else
+  gum style --foreground 244 "⏭  Skipped Step 1 (Fetch upstream)"
+fi
+
+# --- Step 2: Deterministic Native-Change Lint ---
+NATIVE_VERDICT="SKIPPED"
+if grep -Fq "$STEP_DETERMINISTIC" <<<"$SELECTED_STEPS"; then
+  gum style --border rounded --border-foreground 63 --padding "0 2" --margin "1 0 0 0" "Step 2 · Deterministic Native-Change Lint"
+  set +e
+  NATIVE_REPORT="$(node "$PILOT_ROOT/src/native-lint.mjs" --repo "$REPO_DIR" --base "$BASE_REF" --target "$TARGET_REF" --fail-on-native 2>&1)"
+  NATIVE_EXIT=$?
+  set -e
+  echo "$NATIVE_REPORT"
+
+  if [[ "$NATIVE_EXIT" -eq 2 ]]; then
+    NATIVE_VERDICT="NATIVE_REBUILD_REQUIRED"
+    gum style \
+      --border normal \
+      --border-foreground 196 \
+      --foreground 196 \
+      --padding "0 2" \
+      "⚠️  Breaking native changes detected! Do NOT ship a JS-only OTA update without a new native binary build."
+  elif [[ "$NATIVE_EXIT" -ne 0 ]]; then
+    gum style --foreground 196 "Deterministic lint encountered an error (exit $NATIVE_EXIT)."
+    if ! gum confirm "Continue anyway?" --default=false; then
+      exit "$NATIVE_EXIT"
+    fi
+  else
+    NATIVE_VERDICT="SAFE_JS_ONLY"
+  fi
+else
+  gum style --foreground 244 "⏭  Skipped Step 2 (Deterministic native-change lint)"
+fi
+
+# --- Step 3: Non-Deterministic Change Check ---
+if grep -Fq "$STEP_NONDET" <<<"$SELECTED_STEPS"; then
+  gum style --border rounded --border-foreground 63 --padding "0 2" --margin "1 0 0 0" "Step 3 · Non-Deterministic Change Check"
+  node "$PILOT_ROOT/src/nondeterministic.mjs" --repo "$REPO_DIR" --base "$BASE_REF" --target "$TARGET_REF"
+else
+  gum style --foreground 244 "⏭  Skipped Step 3 (Non-deterministic check)"
+fi
+
+# --- Step 4: Platform Selection (iOS / Android Multi-Select) ---
+echo ""
+gum style --border rounded --border-foreground 212 --padding "0 2" "Build Configuration · Select Target Platform(s)"
+gum style --foreground 99 "Use Space to select Android, iOS, or both (leave unchecked and press Enter to exit without building):"
+
+OPT_ANDROID="android — Android (Google Play / AAB / APK)"
+OPT_IOS="ios     — iOS (App Store / TestFlight)"
+
+SELECTED_PLATFORMS="$(
+  gum choose \
+    --no-limit \
+    --selected="$OPT_ANDROID,$OPT_IOS" \
+    "$OPT_ANDROID" \
+    "$OPT_IOS" || true
+)"
+
+BUILD_ANDROID=false
+BUILD_IOS=false
+grep -Fq "android —" <<<"$SELECTED_PLATFORMS" && BUILD_ANDROID=true
+grep -Fq "ios     —" <<<"$SELECTED_PLATFORMS" && BUILD_IOS=true
+
+if [[ "$BUILD_ANDROID" == "false" && "$BUILD_IOS" == "false" ]]; then
+  gum style --foreground 42 --margin "1 0" "✓ Checks complete. No build platforms selected — exiting cleanly."
+  exit 0
+fi
+
+if [[ "$BUILD_ANDROID" == "true" && "$BUILD_IOS" == "true" ]]; then
+  EAS_PLATFORM="all"
+  PLATFORM_CSV="android,ios"
+elif [[ "$BUILD_ANDROID" == "true" ]]; then
+  EAS_PLATFORM="android"
+  PLATFORM_CSV="android"
+else
+  EAS_PLATFORM="ios"
+  PLATFORM_CSV="ios"
+fi
+
+# --- Step 5: Updating vs. Replacing Button (Default = True / Updating) ---
+echo ""
+gum style --foreground 212 --bold "Version Strategy (Updating vs. Replacing):"
+gum style --foreground 248 " • Updating (Default = True): Bumps expo.version + android.versionCode + ios.buildNumber (required by Google Play upgrades)."
+gum style --foreground 248 " • Replacing (False): Keeps current version unchanged (useful when replacing a rejected Apple submission)."
+
+IS_UPDATING=true
+if gum confirm "Are you UPDATING an existing version?" \
+  --default \
+  --affirmative="Updating (Bump Version)" \
+  --negative="Replacing (Keep Version)"; then
+  IS_UPDATING=true
+else
+  IS_UPDATING=false
+fi
+
+if [[ "$IS_UPDATING" == "true" ]]; then
+  VERSION_PREVIEW="$(node "$PILOT_ROOT/src/version-manager.mjs" --repo "$REPO_DIR" --updating --platforms "$PLATFORM_CSV" --dry-run)"
+else
+  VERSION_PREVIEW="$(node "$PILOT_ROOT/src/version-manager.mjs" --repo "$REPO_DIR" --replacing --platforms "$PLATFORM_CSV" --dry-run)"
+fi
+
+# --- Step 6: EAS Build Profile Selection ---
+PROFILES_JSON="$(node "$PILOT_ROOT/src/version-manager.mjs" --repo "$REPO_DIR" --inspect --json)"
+mapfile -t EAS_PROFILES < <(node -e 'for (const p of JSON.parse(process.argv[1]).easProfiles) console.log(p);' "$PROFILES_JSON")
+
+gum style --foreground 99 --margin "1 0 0 0" "Select EAS Build profile:"
+SELECTED_PROFILE="$(gum choose "${EAS_PROFILES[@]}")"
+
+EAS_CMD="npx eas-cli build --platform $EAS_PLATFORM --profile $SELECTED_PROFILE"
+
+gum style \
+  --border double \
+  --border-foreground 42 \
+  --padding "1 2" \
+  --margin "1 0" \
+  "📦 Ready to Build" \
+  "Platforms:      $PLATFORM_CSV (EAS --platform $EAS_PLATFORM)" \
+  "Build Mode:     $( [[ "$IS_UPDATING" == "true" ]] && echo "UPDATING (version bump enabled)" || echo "REPLACING (keeping current version)" )" \
+  "Native Verdict: $NATIVE_VERDICT" \
+  "Version Plan:   $VERSION_PREVIEW" \
+  "Command:        $EAS_CMD"
+
+if [[ "$DRY_RUN" == "true" ]]; then
+  gum style --foreground 214 "✓ [DRY-RUN] Finished previewing version update and EAS build command. No files were modified."
+  exit 0
+fi
+
+if gum confirm "Apply version settings and launch EAS Build now?" --default --affirmative="Launch Build" --negative="Cancel"; then
+  if [[ "$IS_UPDATING" == "true" ]]; then
+    node "$PILOT_ROOT/src/version-manager.mjs" --repo "$REPO_DIR" --updating --platforms "$PLATFORM_CSV"
+  else
+    node "$PILOT_ROOT/src/version-manager.mjs" --repo "$REPO_DIR" --replacing --platforms "$PLATFORM_CSV"
+  fi
+
+  gum style --foreground 42 "Launching: $EAS_CMD"
+  (cd "$REPO_DIR" && npx eas-cli build --platform "$EAS_PLATFORM" --profile "$SELECTED_PROFILE")
+else
+  gum style --foreground 244 "Cancelled before modifying files or starting EAS Build."
+fi

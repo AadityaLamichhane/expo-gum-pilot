@@ -1,0 +1,33 @@
+{
+  "name": "expo-gum-pilot",
+  "version": "1.0.0",
+  "description": "Interactive Charm Gum CLI & deterministic native-change linter (@expo/fingerprint + git diff + Gemini AI review + EAS Build version manager) for Expo apps",
+  "type": "module",
+  "bin": {
+    "expo-pilot": "./bin/expo-pilot"
+  },
+  "scripts": {
+    "start": "./bin/expo-pilot",
+    "ci": "./bin/expo-pilot --ci",
+    "lint:native": "node ./src/native-lint.mjs",
+    "check:nondet": "node ./src/nondeterministic.mjs",
+    "version:bump": "node ./src/version-manager.mjs",
+    "test": "node ./tests/run-tests.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@google/genai": "^3.8.0"
+  },
+  "keywords": [
+    "expo",
+    "react-native",
+    "eas-build",
+    "fingerprint",
+    "gum",
+    "cli",
+    "native-lint"
+  ],
+  "license": "MIT"
+}
