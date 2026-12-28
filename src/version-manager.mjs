@@ -2,21 +2,16 @@
 /**
  * Expo Application Version Manager (Updating vs. Replacing Build Modes)
  *
- * Why this matters:
- *  • Google Play Store REJECTS any Android AAB/APK upload whose `android.versionCode`
- *    is equal to or lower than an existing track build.
- *  • Apple App Store Connect sometimes rejects a submission for metadata/entitlements
- *    where you want to REPLACE the binary for the same marketing version (`Replacing = false`),
- *    or requires incrementing `ios.buildNumber` when uploading a new build (`Updating = true`).
- *
- * Modes:
- *  • `mode = "updating"` (default = true):
- *      - Bumps `expo.version` (patch by default: `1.2.3` -> `1.2.4`, or `minor` / `major` / `none`)
- *      - Increments `expo.android.versionCode` (`N` -> `N + 1`, integer)
- *      - Increments `expo.ios.buildNumber` (`"N"` -> `"N+1"`, string)
- *      - Optionally syncs `package.json#version` if present
- *  • `mode = "replacing"` (`Updating = false`):
- *      - Leaves `expo.version`, `android.versionCode`, and `ios.buildNumber` unchanged!
+ * Supports BOTH:
+ *  1. EAS Remote Version Management (`eas.json` `"appVersionSource": "remote"`, as used in `Mobile` / Joyo):
+ *     - `Updating = true` : bumps `expo.version` in `app.config.js` / `app.json` (which also advances
+ *       `runtimeVersion` when `runtimeVersion.policy === "appVersion"`), while EAS auto-increments
+ *       remote `android.versionCode` and `ios.buildNumber`.
+ *     - `Replacing = false`: keeps `expo.version` unchanged (e.g. when re-submitting the same store
+ *       version after an Apple review rejection).
+ *  2. Local Version Management (`app.json` / `app.config.*` with local `versionCode` & `buildNumber`):
+ *     - `Updating = true` : bumps `expo.version`, `expo.android.versionCode`, and `expo.ios.buildNumber`.
+ *     - `Replacing = false`: keeps all three unchanged.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -54,7 +49,6 @@ export function bumpIosBuildNumber(current) {
   if (/^\d+$/.test(str)) {
     return String(Number.parseInt(str, 10) + 1);
   }
-  // Dotted build numbers like "1.0.4" -> "1.0.5"
   const parts = str.split(".");
   const last = parts[parts.length - 1];
   if (/^\d+$/.test(last)) {
@@ -64,8 +58,34 @@ export function bumpIosBuildNumber(current) {
   return `${str}.1`;
 }
 
+export function inspectEasVersionConfig(repoDir) {
+  const easPath = join(resolve(repoDir), "eas.json");
+  if (!existsSync(easPath)) {
+    return { appVersionSource: "local", profiles: ["production", "preview", "development"] };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(easPath, "utf8"));
+    const profiles = Object.keys(parsed.build || {});
+    const sorted =
+      profiles.length > 0
+        ? profiles.sort((a, b) => (a === "production" ? -1 : b === "production" ? 1 : 0))
+        : ["production", "preview", "development"];
+    return {
+      appVersionSource: parsed.cli?.appVersionSource || "local",
+      profiles: sorted,
+    };
+  } catch {
+    return { appVersionSource: "local", profiles: ["production", "preview", "development"] };
+  }
+}
+
+export function listEasBuildProfiles(repoDir) {
+  return inspectEasVersionConfig(repoDir).profiles;
+}
+
 export function readCurrentExpoVersions(repoDir) {
   const resolvedDir = resolve(repoDir);
+  const easCfg = inspectEasVersionConfig(resolvedDir);
   const appJsonPath = join(resolvedDir, "app.json");
 
   if (existsSync(appJsonPath)) {
@@ -74,6 +94,7 @@ export function readCurrentExpoVersions(repoDir) {
     const root = parsed.expo ? parsed.expo : parsed;
     return {
       configFile: "app.json",
+      appVersionSource: easCfg.appVersionSource,
       appName: root.name || root.slug || "Expo App",
       version: root.version || "1.0.0",
       androidVersionCode:
@@ -89,10 +110,19 @@ export function readCurrentExpoVersions(repoDir) {
       const verMatch = content.match(/version\s*:\s*["']([^"']+)["']/);
       const vcMatch = content.match(/versionCode\s*:\s*(\d+)/);
       const bnMatch = content.match(/buildNumber\s*:\s*["']([^"']+)["']/);
-      const nameMatch = content.match(/name\s*:\s*["']([^"']+)["']/);
+      const directNameMatch = content.match(/name\s*:\s*["']([^"']+)["']/);
+      const ternaryNameMatch = content.match(/name\s*:[^\n,]*?:\s*["']([^"']+)["']/);
+      const slugMatch = content.match(/slug\s*:\s*["']([^"']+)["']/);
+      const baseName = directNameMatch?.[1] || ternaryNameMatch?.[1] || slugMatch?.[1] || "Expo App";
+      const appName =
+        slugMatch?.[1] && baseName !== slugMatch[1]
+          ? `${baseName} (${slugMatch[1]})`
+          : baseName;
+
       return {
         configFile: candidate,
-        appName: nameMatch ? nameMatch[1] : "Expo App",
+        appVersionSource: easCfg.appVersionSource,
+        appName,
         version: verMatch ? verMatch[1] : "1.0.0",
         androidVersionCode: vcMatch ? Number.parseInt(vcMatch[1], 10) : 1,
         iosBuildNumber: bnMatch ? bnMatch[1] : "1",
@@ -114,29 +144,31 @@ export function applyVersionStrategy(
     updating = true,
     semverLevel = "patch",
     platforms = ["android", "ios"],
-    syncPackageJson = true,
+    syncPackageJson = false,
     dryRun = false,
   } = {}
 ) {
   const resolvedDir = resolve(repoDir);
   const current = readCurrentExpoVersions(resolvedDir);
+  const isRemoteEas = current.appVersionSource === "remote";
 
   if (!updating) {
     return {
       mode: "replacing",
       changed: false,
       dryRun,
+      appVersionSource: current.appVersionSource,
       configFile: current.configFile,
       appName: current.appName,
       before: {
         version: current.version,
-        androidVersionCode: current.androidVersionCode,
-        iosBuildNumber: current.iosBuildNumber,
+        androidVersionCode: isRemoteEas ? "EAS-remote" : current.androidVersionCode,
+        iosBuildNumber: isRemoteEas ? "EAS-remote" : current.iosBuildNumber,
       },
       after: {
         version: current.version,
-        androidVersionCode: current.androidVersionCode,
-        iosBuildNumber: current.iosBuildNumber,
+        androidVersionCode: isRemoteEas ? "EAS-remote" : current.androidVersionCode,
+        iosBuildNumber: isRemoteEas ? "EAS-remote" : current.iosBuildNumber,
       },
     };
   }
@@ -145,12 +177,16 @@ export function applyVersionStrategy(
   const bumpAndroid = platforms.includes("android") || platforms.includes("all");
   const bumpIos = platforms.includes("ios") || platforms.includes("all");
 
-  const nextAndroidVersionCode = bumpAndroid
-    ? current.androidVersionCode + 1
-    : current.androidVersionCode;
-  const nextIosBuildNumber = bumpIos
-    ? bumpIosBuildNumber(current.iosBuildNumber)
-    : current.iosBuildNumber;
+  const nextAndroidVersionCode = isRemoteEas
+    ? "EAS-remote (autoIncrement)"
+    : bumpAndroid
+      ? current.androidVersionCode + 1
+      : current.androidVersionCode;
+  const nextIosBuildNumber = isRemoteEas
+    ? "EAS-remote (autoIncrement)"
+    : bumpIos
+      ? bumpIosBuildNumber(current.iosBuildNumber)
+      : current.iosBuildNumber;
 
   if (!dryRun) {
     const configPath = join(resolvedDir, current.configFile);
@@ -162,38 +198,33 @@ export function applyVersionStrategy(
       const target = parsed.expo ? parsed.expo : parsed;
 
       target.version = nextVersion;
-      if (bumpAndroid) {
+      if (!isRemoteEas && bumpAndroid) {
         target.android = target.android || {};
         target.android.versionCode = nextAndroidVersionCode;
       }
-      if (bumpIos) {
+      if (!isRemoteEas && bumpIos) {
         target.ios = target.ios || {};
         target.ios.buildNumber = nextIosBuildNumber;
       }
 
       writeFileSync(configPath, `${JSON.stringify(parsed, null, indent)}\n`, "utf8");
     } else {
-      // Safe literal replacement inside app.config.(js|ts)
       let content = readFileSync(configPath, "utf8");
       content = content.replace(
         /(version\s*:\s*["'])([^"']+)(["'])/,
         `$1${nextVersion}$3`
       );
-      if (bumpAndroid) {
-        if (/versionCode\s*:\s*\d+/.test(content)) {
-          content = content.replace(
-            /(versionCode\s*:\s*)(\d+)/,
-            `$1${nextAndroidVersionCode}`
-          );
-        }
+      if (!isRemoteEas && bumpAndroid && /versionCode\s*:\s*\d+/.test(content)) {
+        content = content.replace(
+          /(versionCode\s*:\s*)(\d+)/,
+          `$1${nextAndroidVersionCode}`
+        );
       }
-      if (bumpIos) {
-        if (/buildNumber\s*:\s*["'][^"']+["']/.test(content)) {
-          content = content.replace(
-            /(buildNumber\s*:\s*["'])([^"']+)(["'])/,
-            `$1${nextIosBuildNumber}$3`
-          );
-        }
+      if (!isRemoteEas && bumpIos && /buildNumber\s*:\s*["'][^"']+["']/.test(content)) {
+        content = content.replace(
+          /(buildNumber\s*:\s*["'])([^"']+)(["'])/,
+          `$1${nextIosBuildNumber}$3`
+        );
       }
       writeFileSync(configPath, content, "utf8");
     }
@@ -214,13 +245,14 @@ export function applyVersionStrategy(
     mode: "updating",
     changed: true,
     dryRun,
+    appVersionSource: current.appVersionSource,
     configFile: current.configFile,
     appName: current.appName,
     platforms,
     before: {
       version: current.version,
-      androidVersionCode: current.androidVersionCode,
-      iosBuildNumber: current.iosBuildNumber,
+      androidVersionCode: isRemoteEas ? "EAS-remote" : current.androidVersionCode,
+      iosBuildNumber: isRemoteEas ? "EAS-remote" : current.iosBuildNumber,
     },
     after: {
       version: nextVersion,
@@ -230,27 +262,6 @@ export function applyVersionStrategy(
   };
 }
 
-/**
- * Inspect `eas.json` to list available EAS Build profiles.
- */
-export function listEasBuildProfiles(repoDir) {
-  const easPath = join(resolve(repoDir), "eas.json");
-  if (!existsSync(easPath)) {
-    return ["production", "preview", "development"];
-  }
-  try {
-    const parsed = JSON.parse(readFileSync(easPath, "utf8"));
-    const profiles = Object.keys(parsed.build || {});
-    if (profiles.length === 0) return ["production", "preview", "development"];
-    // Put production first if available
-    return profiles.sort((a, b) => (a === "production" ? -1 : b === "production" ? 1 : 0));
-  } catch {
-    return ["production", "preview", "development"];
-  }
-}
-
-// CLI entrypoint:
-// node src/version-manager.mjs [--repo /path] [--inspect | --updating | --replacing] [--platforms android,ios] [--bump patch|minor|major|none] [--dry-run] [--json]
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const getFlag = (name, fallback) => {
@@ -266,7 +277,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         ...readCurrentExpoVersions(repoDir),
         easProfiles: listEasBuildProfiles(repoDir),
       };
-      console.log(asJson ? JSON.stringify(info, null, 2) : `${info.appName} v${info.version} (Android versionCode=${info.androidVersionCode}, iOS buildNumber=${info.iosBuildNumber})`);
+      if (asJson) {
+        console.log(JSON.stringify(info, null, 2));
+      } else if (info.appVersionSource === "remote") {
+        console.log(
+          `${info.appName} v${info.version} (${info.configFile} · Android versionCode & iOS buildNumber managed via EAS remote)`
+        );
+      } else {
+        console.log(
+          `${info.appName} v${info.version} (Android versionCode=${info.androidVersionCode}, iOS buildNumber=${info.iosBuildNumber})`
+        );
+      }
       process.exit(0);
     }
 
@@ -289,7 +310,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       console.log(JSON.stringify(res, null, 2));
     } else if (res.mode === "replacing") {
       console.log(
-        `Mode: REPLACING — Kept version ${res.after.version} (Android versionCode=${res.after.androidVersionCode}, iOS buildNumber=${res.after.iosBuildNumber})`
+        `Mode: REPLACING — Kept version ${res.after.version} (versionCode/buildNumber: ${res.after.androidVersionCode})`
       );
     } else {
       console.log(

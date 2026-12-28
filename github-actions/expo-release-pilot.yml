@@ -64,7 +64,7 @@ jobs:
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-      UPSTREAM_REPO_URL: ${{ secrets.UPSTREAM_REPO_URL }}
+      UPSTREAM_REPO_URL: ${{ secrets.UPSTREAM_REPO_URL || 'https://github.com/hither2forlorn/Khumbaya-1.git' }}
       UPSTREAM_GH_PAT: ${{ secrets.UPSTREAM_GH_PAT }}
       N8N_CALLBACK_WEBHOOK_URL: ${{ secrets.N8N_CALLBACK_WEBHOOK_URL }}
     steps:
@@ -79,9 +79,17 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Setup Bun (when bun.lock / bun.lockb is present)
+        if: hashFiles('bun.lock', 'bun.lockb') != ''
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
       - name: Install Expo project dependencies
         run: |
-          if [ -f package-lock.json ]; then
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            bun install
+          elif [ -f package-lock.json ]; then
             npm ci || npm install
           elif [ -f yarn.lock ]; then
             yarn install
@@ -103,7 +111,7 @@ jobs:
           git clone --depth=1 https://github.com/AadityaLamichhane/expo-gum-pilot.git /tmp/expo-gum-pilot
           (cd /tmp/expo-gum-pilot && npm install --no-audit --no-fund)
 
-      - name: Configure & Fetch Upstream Branch
+      - name: Configure & Fetch Upstream Branch (hither2forlorn/Khumbaya-1)
         id: fetch_step
         run: |
           BASE_SHA="$(git rev-parse HEAD)"

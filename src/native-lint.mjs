@@ -90,9 +90,24 @@ const PURE_JS_ALLOWLIST = new Set([
   "redux",
   "@reduxjs/toolkit",
   "react-redux",
+  "tanstack/react-query",
   "@tanstack/react-query",
   "clsx",
   "tailwind-merge",
+  "class-variance-authority",
+  "react-hook-form",
+  "@hookform/resolvers",
+  "socket.io-client",
+  "xlsx",
+  "undici",
+  "@ishubhamx/panchangam-js",
+  "@legendapp/list",
+  "@rn-primitives/dialog",
+  "@rn-primitives/slot",
+  "react-native-element-dropdown",
+  "react-native-bundle-visualizer",
+  "@expo-google-fonts/inter",
+  "@expo-google-fonts/playfair-display",
   "lucide-react-native", // JS components (requires peer react-native-svg)
 ]);
 
@@ -106,6 +121,8 @@ const KNOWN_NATIVE_PACKAGES = new Set([
   "@notifee/react-native",
   "@invertase/react-native-firebase",
   "lottie-react-native",
+  "victory-native",
+  "sonner-native",
   "burnt",
   "zeego",
   "@op-engineering/op-sqlite",
@@ -511,6 +528,17 @@ function analyzeNativeFilesDiff(repoDir, baseRef, targetRef, changedFiles) {
       rule: "PATCH_PACKAGE_CHANGED",
       subject: patchFiles.join(", "),
       detail: `patch-package patch file(s) modified (${patchFiles.join(", ")}) — may alter patched native modules.`,
+    });
+  }
+
+  const pluginFiles = changedFiles.filter((f) => f.startsWith("plugins/"));
+  if (pluginFiles.length > 0) {
+    findings.push({
+      severity: "BREAKING_NATIVE",
+      category: "plugins/",
+      rule: "LOCAL_EXPO_CONFIG_PLUGIN_CHANGED",
+      subject: pluginFiles.join(", "),
+      detail: `Custom Expo config plugin(s) modified (${pluginFiles.join(", ")}) — alters generated native Gradle/Xcode project.`,
     });
   }
 

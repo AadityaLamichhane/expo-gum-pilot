@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 /**
  * Run a git command safely inside `repoDir` and return trimmed stdout.
@@ -21,13 +21,26 @@ export function runGit(repoDir, args, { allowFail = false } = {}) {
 }
 
 /**
+ * Load optional `.expo-pilot.json` project config from `repoDir`.
+ */
+export function loadPilotRepoConfig(repoDir) {
+  const cfgPath = join(resolve(repoDir), ".expo-pilot.json");
+  if (!existsSync(cfgPath)) return {};
+  try {
+    return JSON.parse(readFileSync(cfgPath, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+/**
  * Detect the upper origin ("upstream") remote for a forked Expo repository.
  * Priority:
  *  1. Explicit `--remote <name>` / `UPSTREAM_REMOTE`
- *  2. Existing `upstream` git remote
- *  3. Auto-discover GitHub fork parent via `gh repo view --json isFork,parent`
- *     (and optionally register `upstream` remote when `autoAddUpstream` is true)
- *  4. Fallback to `origin`
+ *  2. `.expo-pilot.json` `upstreamUrl` / `UPSTREAM_REPO_URL` (auto-adds `upstream` remote if missing)
+ *  3. Existing `upstream` git remote
+ *  4. Auto-discover GitHub fork parent via `gh repo view --json isFork,parent`
+ *  5. Fallback to `origin`
  */
 export function detectUpstreamRemote(
   repoDir,
@@ -38,6 +51,7 @@ export function detectUpstreamRemote(
     throw new Error(`Not a git repository: ${repoDir}`);
   }
   const remotes = remotesRaw.split(/\r?\n/).filter(Boolean);
+  const repoCfg = loadPilotRepoConfig(repoDir);
 
   if (preferredRemote && remotes.includes(preferredRemote)) {
     return {
@@ -46,6 +60,28 @@ export function detectUpstreamRemote(
       source: "explicit",
       addedRemote: false,
     };
+  }
+
+  const configuredUrl = process.env.UPSTREAM_REPO_URL || repoCfg.upstreamUrl || "";
+  const configuredRemoteName = preferredRemote || repoCfg.upstreamRemote || "upstream";
+  if (configuredUrl) {
+    if (!remotes.includes(configuredRemoteName) && autoAddUpstream) {
+      runGit(repoDir, ["remote", "add", configuredRemoteName, configuredUrl]);
+      return {
+        remote: configuredRemoteName,
+        url: configuredUrl,
+        source: "expo-pilot-config",
+        addedRemote: true,
+      };
+    }
+    if (remotes.includes(configuredRemoteName)) {
+      return {
+        remote: configuredRemoteName,
+        url: runGit(repoDir, ["remote", "get-url", configuredRemoteName], { allowFail: true }),
+        source: "expo-pilot-config",
+        addedRemote: false,
+      };
+    }
   }
 
   if (remotes.includes("upstream")) {
@@ -123,7 +159,7 @@ export function fetchUpstreamBranch(
   repoDir,
   {
     remote,
-    branch = process.env.UPSTREAM_BRANCH || "development",
+    branch,
     autoAddUpstream = true,
     skipNetworkFetch = false,
   } = {}
@@ -133,22 +169,64 @@ export function fetchUpstreamBranch(
     throw new Error(`Repository path does not exist: ${resolvedDir}`);
   }
 
-  const remoteInfo = detectUpstreamRemote(resolvedDir, {
+  const repoCfg = loadPilotRepoConfig(resolvedDir);
+  const targetBranch =
+    branch || process.env.UPSTREAM_BRANCH || repoCfg.upstreamBranch || "development";
+
+  let remoteInfo = detectUpstreamRemote(resolvedDir, {
     preferredRemote: remote,
     autoAddUpstream,
   });
 
+  let fellBackToOrigin = false;
+  let fallbackWarning = "";
+
   if (!skipNetworkFetch) {
-    runGit(resolvedDir, ["fetch", remoteInfo.remote, branch]);
+    try {
+      runGit(resolvedDir, ["fetch", remoteInfo.remote, targetBranch]);
+    } catch (err) {
+      // If private upstream requires UPSTREAM_GH_PAT and `origin/<branch>` is available, fall back gracefully
+      if (
+        remoteInfo.remote !== "origin" &&
+        runGit(resolvedDir, ["remote", "get-url", "origin"], { allowFail: true })
+      ) {
+        runGit(resolvedDir, ["fetch", "origin", targetBranch]);
+        fellBackToOrigin = true;
+        fallbackWarning = `Could not fetch from '${remoteInfo.remote}' (${remoteInfo.url}) without upstream credentials; fell back to 'origin/${targetBranch}'.`;
+        remoteInfo = {
+          remote: "origin",
+          url: runGit(resolvedDir, ["remote", "get-url", "origin"], { allowFail: true }),
+          source: "fallback-origin-after-auth",
+          addedRemote: false,
+        };
+      } else {
+        throw err;
+      }
+    }
+  } else if (
+    !runGit(resolvedDir, ["rev-parse", "--verify", `${remoteInfo.remote}/${targetBranch}`], {
+      allowFail: true,
+    }) &&
+    remoteInfo.remote !== "origin" &&
+    runGit(resolvedDir, ["rev-parse", "--verify", `origin/${targetBranch}`], { allowFail: true })
+  ) {
+    fellBackToOrigin = true;
+    fallbackWarning = `Local ref '${remoteInfo.remote}/${targetBranch}' not fetched yet; comparing against 'origin/${targetBranch}'.`;
+    remoteInfo = {
+      remote: "origin",
+      url: runGit(resolvedDir, ["remote", "get-url", "origin"], { allowFail: true }),
+      source: "fallback-origin-local",
+      addedRemote: false,
+    };
   }
 
-  const targetRef = `${remoteInfo.remote}/${branch}`;
+  const targetRef = `${remoteInfo.remote}/${targetBranch}`;
   const targetSha = runGit(resolvedDir, ["rev-parse", "--verify", targetRef], {
     allowFail: true,
   });
   if (!targetSha) {
     throw new Error(
-      `Ref '${targetRef}' was not found. Make sure branch '${branch}' exists on remote '${remoteInfo.remote}'.`
+      `Ref '${targetRef}' was not found. Make sure branch '${targetBranch}' exists on remote '${remoteInfo.remote}'.`
     );
   }
 
@@ -190,7 +268,9 @@ export function fetchUpstreamBranch(
     remoteUrl: remoteInfo.url,
     remoteSource: remoteInfo.source,
     addedUpstreamRemote: remoteInfo.addedRemote,
-    branch,
+    fellBackToOrigin,
+    fallbackWarning,
+    branch: targetBranch,
     targetRef,
     targetSha,
     mergeBase,
@@ -200,8 +280,6 @@ export function fetchUpstreamBranch(
   };
 }
 
-// CLI entrypoint when invoked directly:
-// node src/git-upstream.mjs [--repo /path] [--remote upstream] [--branch development] [--no-fetch] [--json]
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const getFlag = (name, fallback) => {
@@ -210,7 +288,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   };
   const repoDir = getFlag("--repo", process.cwd());
   const remote = getFlag("--remote", "");
-  const branch = getFlag("--branch", process.env.UPSTREAM_BRANCH || "development");
+  const branch = getFlag("--branch", "");
   const skipNetworkFetch = args.includes("--no-fetch");
   const asJson = args.includes("--json");
 
@@ -223,9 +301,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (asJson) {
       console.log(JSON.stringify(info, null, 2));
     } else {
+      if (info.fallbackWarning) {
+        console.log(`⚠️  ${info.fallbackWarning}`);
+      }
       console.log(
         `Fetched ${info.targetRef} (${info.remoteUrl || info.remote})` +
-          (info.addedUpstreamRemote ? " [auto-added upstream from GitHub fork parent]" : "")
+          (info.addedUpstreamRemote ? " [auto-added upstream remote]" : "")
       );
       console.log(
         `Branch '${info.currentBranch}' is ${info.ahead} commit(s) ahead, ${info.behind} commit(s) behind ${info.targetRef}.`
