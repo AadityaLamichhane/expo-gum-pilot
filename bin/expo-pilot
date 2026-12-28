@@ -12,23 +12,25 @@ CI_MODE=false
 DRY_RUN=false
 NO_FETCH_NETWORK=false
 JSON_OUT=false
+INIT_GH_ACTION=false
 
 usage() {
   cat <<EOF
-expo-pilot — Interactive Gum CLI & Deterministic Native-Change Linter for Expo
+expo-pilot — Interactive Gum CLI, n8n/Telegram Cloud Runner & Native Linter for Expo
 
 Usage:
   expo-pilot [options]
 
 Options:
-  --repo <dir>         Path to target Expo repository (default: current directory)
-  --remote <name>      Upstream git remote name (default: auto-detect 'upstream' or fork parent)
-  --branch <name>      Upstream branch to fetch & compare (default: development)
-  --dry-run            Preview version bumps and EAS Build command without modifying files or building
-  --no-fetch           Use already-fetched local remote refs without hitting the network
-  --ci                 Run non-interactively (Fetch + Deterministic Lint + Non-Deterministic Check)
-  --json               Output JSON report in --ci mode
-  -h, --help           Show this help message
+  --repo <dir>            Path to target Expo repository (default: current directory)
+  --remote <name>         Upstream git remote name (default: auto-detect 'upstream' or fork parent)
+  --branch <name>         Upstream branch to fetch & compare (default: development)
+  --init-github-action    Copy .github/workflows/expo-release-pilot.yml into the target Expo repo for n8n + Telegram triggers
+  --dry-run               Preview version bumps and EAS Build command without modifying files or building
+  --no-fetch              Use already-fetched local remote refs without hitting the network
+  --ci                    Run non-interactively (Fetch + Deterministic Lint + Non-Deterministic Check)
+  --json                  Output JSON report in --ci mode
+  -h, --help              Show this help message
 EOF
 }
 
@@ -45,6 +47,10 @@ while [[ $# -gt 0 ]]; do
     --branch)
       BRANCH_NAME="$2"
       shift 2
+      ;;
+    --init-github-action)
+      INIT_GH_ACTION=true
+      shift
       ;;
     --dry-run)
       DRY_RUN=true
@@ -75,6 +81,23 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO_DIR="$(cd "$REPO_DIR" && pwd)"
+
+if [[ "$INIT_GH_ACTION" == "true" ]]; then
+  DEST_WF_DIR="$REPO_DIR/.github/workflows"
+  mkdir -p "$DEST_WF_DIR"
+  cp "$PILOT_ROOT/github-actions/expo-release-pilot.yml" "$DEST_WF_DIR/expo-release-pilot.yml"
+  echo "✅ Installed GitHub Actions cloud runner into: $DEST_WF_DIR/expo-release-pilot.yml"
+  echo ""
+  echo "Next steps:"
+  echo "  1. Commit & push .github/workflows/expo-release-pilot.yml to your Expo repo."
+  echo "  2. In GitHub -> Settings -> Secrets and variables -> Actions, add:"
+  echo "     • EXPO_TOKEN               (from https://expo.dev/settings/access-tokens)"
+  echo "     • GEMINI_API_KEY           (for AI non-deterministic diff analysis)"
+  echo "     • N8N_CALLBACK_WEBHOOK_URL (your n8n 'GitHub Actions Callback Webhook' Production URL)"
+  echo "     • UPSTREAM_REPO_URL / UPSTREAM_GH_PAT (optional: if fetching from a private upstream fork)"
+  echo "  3. Import '$PILOT_ROOT/n8n/telegram-expo-pilot.workflow.json' into n8n."
+  exit 0
+fi
 
 if [[ ! -d "$REPO_DIR/.git" ]] && ! git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
   echo "Error: '$REPO_DIR' is not a git repository. Run expo-pilot inside your Expo project or pass --repo /path/to/app." >&2

@@ -12,6 +12,7 @@
     "lint:native": "node ./src/native-lint.mjs",
     "check:nondet": "node ./src/nondeterministic.mjs",
     "version:bump": "node ./src/version-manager.mjs",
+    "n8n:build": "node ./src/n8n-workflow-builder.mjs",
     "test": "node ./tests/run-tests.mjs"
   },
   "engines": {

@@ -14,13 +14,25 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { fetchUpstreamBranch, runGit } from "../src/git-upstream.mjs";
+import {
+  FORMAT_CALLBACK_REPORT_CODE,
+  PARSE_AI_INTENT_CODE,
+  PARSE_TELEGRAM_EVENT_CODE,
+  buildN8nWorkflowJson,
+} from "../src/n8n-workflow-builder.mjs";
 import { runDeterministicNativeLint } from "../src/native-lint.mjs";
+import {
+  buildTelegramMenuPayload,
+  decodeAndApplyCallback,
+  defaultPilotState,
+  encodeCallbackData,
+} from "../src/telegram-state.mjs";
 import { applyVersionStrategy, readCurrentExpoVersions } from "../src/version-manager.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -285,7 +297,140 @@ print("   ✅ Interactive Gum CLI PTY workflow completed cleanly (rc=0)")
     );
     console.log(ptyOut.trim());
 
-    console.log("\n🎉 All 5 test suites passed!");
+    console.log("6️⃣  Testing Telegram inline checkbox state machine & n8n workflow Code nodes...");
+    const initSt = defaultPilotState();
+    const menuPayload = buildTelegramMenuPayload(initSt);
+    for (const row of menuPayload.reply_markup.inline_keyboard) {
+      for (const btn of row) {
+        assert.ok(
+          Buffer.byteLength(btn.callback_data, "utf8") <= 64,
+          `Telegram callback_data exceeds 64 bytes: ${btn.callback_data}`
+        );
+      }
+    }
+    // Toggle Updating -> Replacing (`t3`) and uncheck iOS (`t4`)
+    const afterT3 = decodeAndApplyCallback(encodeCallbackData(initSt, "t3"));
+    assert.equal(afterT3.action, "edit");
+    assert.equal(afterT3.state.updating, false);
+    const afterT4 = decodeAndApplyCallback(encodeCallbackData(afterT3.state, "t4"));
+    assert.equal(afterT4.state.ios, false);
+    assert.equal(afterT4.state.android, true);
+
+    // Validate n8n workflow JSON structure & execute embedded n8n Code nodes
+    const wf = buildN8nWorkflowJson();
+    assert.ok(Array.isArray(wf.nodes) && wf.nodes.length >= 14);
+    const savedWf = JSON.parse(
+      readFileSync(join(PILOT_ROOT, "n8n", "telegram-expo-pilot.workflow.json"), "utf8")
+    );
+    assert.equal(savedWf.nodes.length, wf.nodes.length);
+
+    const mockCfg = {
+      telegramBotToken: "123:TEST",
+      githubOwner: "AadityaLamichhane",
+      githubRepo: "Mobile",
+      githubRef: "main",
+      upstreamBranch: "development",
+      githubToken: "ghp_test",
+      geminiApiKey: "gem_test",
+      allowedTelegramUserId: "999",
+    };
+
+    const runParseNode = new Function("$", PARSE_TELEGRAM_EVENT_CODE);
+    // Test natural language routing
+    const nlRes = runParseNode((nodeName) => ({
+      first: () => ({
+        json:
+          nodeName === "Telegram Trigger"
+            ? { message: { chat: { id: 777 }, message_id: 10, from: { id: 999 }, text: "fetch dev, keep version since Apple rejected, build ios only" } }
+            : mockCfg,
+      }),
+    }));
+    assert.equal(nlRes[0].json.route, "ai_parse");
+
+    // Test AI intent parser Code node
+    const runAiNode = new Function("$", "$input", PARSE_AI_INTENT_CODE);
+    const aiMenuRes = runAiNode(
+      () => ({ first: () => nlRes[0] }),
+      {
+        first: () => ({
+          json: {
+            output_text: JSON.stringify({
+              fetch: true,
+              deterministic: true,
+              nondeterministic: false,
+              updating: false,
+              ios: true,
+              android: false,
+              profile: "production",
+              summary: "Configured iOS-only Replacing build without version bump.",
+            }),
+          },
+        }),
+      }
+    );
+    assert.ok(aiMenuRes[0].json.text.includes("REPLACING"));
+    assert.ok(aiMenuRes[0].json.text.includes("iOS only"));
+
+    // Test callback Launch dispatch (`ep:110010:p:run` -> iOS only, Replacing)
+    const dispatchRes = runParseNode((nodeName) => ({
+      first: () => ({
+        json:
+          nodeName === "Telegram Trigger"
+            ? {
+                callback_query: {
+                  id: "cb_1",
+                  from: { id: 999 },
+                  data: "ep:110010:p:run",
+                  message: { chat: { id: 777 }, message_id: 11 },
+                },
+              }
+            : mockCfg,
+      }),
+    }));
+    assert.equal(dispatchRes[0].json.route, "dispatch_github");
+    assert.equal(dispatchRes[0].json.dispatchInputs.is_updating, "false");
+    assert.equal(dispatchRes[0].json.dispatchInputs.platforms, "ios");
+
+    // Test callback report formatter Code node
+    const runCallbackNode = new Function("$", "$input", FORMAT_CALLBACK_REPORT_CODE);
+    const cbReport = runCallbackNode(
+      () => ({ first: () => ({ json: { telegramBotToken: "123:TEST", defaultTelegramChatId: "777" } }) }),
+      {
+        first: () => ({
+          json: {
+            body: {
+              status: "success",
+              repository: "AadityaLamichhane/Mobile",
+              branch: "main",
+              telegramChatId: "777",
+              runUrl: "https://github.com/AadityaLamichhane/Mobile/actions/runs/1",
+              fetch: { targetRef: "upstream/development", behind: 3 },
+              nativeLint: { verdict: "NATIVE_REBUILD_REQUIRED", findings: [{ category: "package.json", subject: "expo-camera" }] },
+              nonDeterministic: { overallStatus: "OK", aiReview: { executed: true, riskLevel: "LOW" } },
+              version: { mode: "updating", before: { version: "1.2.0", androidVersionCode: 7, iosBuildNumber: "7" }, after: { version: "1.2.1", androidVersionCode: 8, iosBuildNumber: "8" } },
+              easBuilds: [{ platform: "ANDROID", buildDetailsPageUrl: "https://expo.dev/accounts/demo/builds/123" }],
+            },
+          },
+        }),
+      }
+    );
+    assert.ok(cbReport[0].json.text.includes("NATIVE_REBUILD_REQUIRED"));
+    assert.equal(cbReport[0].json.reply_markup.inline_keyboard.length, 2);
+    console.log("   ✅ Telegram inline checkboxes & all n8n Code nodes verified");
+
+    console.log("7️⃣  Testing --init-github-action workflow installer...");
+    execFileSync(
+      join(PILOT_ROOT, "bin", "expo-pilot"),
+      ["--init-github-action", "--repo", localFork],
+      { encoding: "utf8" }
+    );
+    assert.ok(
+      existsSync(join(localFork, ".github", "workflows", "expo-release-pilot.yml")),
+      "Expected .github/workflows/expo-release-pilot.yml to be created"
+    );
+    console.log("   ✅ --init-github-action installed workflow cleanly");
+
+    console.log("\n🎉 All 7 test suites passed!");
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }

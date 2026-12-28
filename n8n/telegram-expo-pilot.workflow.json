@@ -1,0 +1,593 @@
+{
+  "name": "Expo Release Pilot — Telegram AI & Checkbox Bot -> GitHub Actions + EAS",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111101",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        340
+      ],
+      "webhookId": "expo-pilot-telegram-trigger"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-1",
+              "name": "telegramBotToken",
+              "value": "={{ $env.TELEGRAM_BOT_TOKEN || 'REPLACE_WITH_TELEGRAM_BOT_TOKEN' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-2",
+              "name": "githubOwner",
+              "value": "={{ $env.GITHUB_OWNER || 'AadityaLamichhane' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-3",
+              "name": "githubRepo",
+              "value": "={{ $env.GITHUB_REPO || 'Mobile' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-4",
+              "name": "githubRef",
+              "value": "={{ $env.GITHUB_REF || 'main' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-5",
+              "name": "upstreamBranch",
+              "value": "={{ $env.UPSTREAM_BRANCH || 'development' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-6",
+              "name": "githubToken",
+              "value": "={{ $env.GITHUB_PAT || 'REPLACE_WITH_GITHUB_PAT' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-7",
+              "name": "geminiApiKey",
+              "value": "={{ $env.GEMINI_API_KEY || 'REPLACE_WITH_GEMINI_API_KEY' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-8",
+              "name": "allowedTelegramUserId",
+              "value": "={{ $env.ALLOWED_TELEGRAM_USER_ID || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111102",
+      "name": "Workflow Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        430,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const update = $('Telegram Trigger').first().json;\nconst cfg = $('Workflow Config').first().json;\n\nconst PROFILE_TO_CODE = { production: 'p', preview: 'v', development: 'd' };\nconst CODE_TO_PROFILE = { p: 'production', v: 'preview', d: 'development' };\nconst PROFILE_ORDER = ['production', 'preview', 'development'];\n\nfunction defaultState() {\n  return {\n    fetch: true,\n    deterministic: true,\n    nondeterministic: true,\n    updating: true,\n    ios: true,\n    android: true,\n    profile: 'production',\n  };\n}\n\nfunction encodeCb(s, action) {\n  const bits = [s.fetch, s.deterministic, s.nondeterministic, s.updating, s.ios, s.android]\n    .map((v) => (v ? '1' : '0'))\n    .join('');\n  return `ep:${bits}:${PROFILE_TO_CODE[s.profile] || 'p'}:${action}`;\n}\n\nfunction renderMenu(s, note = '') {\n  const box = (b) => (b ? '✅' : '⬜');\n  const platforms =\n    s.android && s.ios\n      ? 'Android + iOS (all)'\n      : s.android\n        ? 'Android only'\n        : s.ios\n          ? 'iOS only'\n          : 'None (Checks only)';\n\n  const text = [\n    `🚀 *Expo Release Pilot* (\\`${cfg.githubOwner}/${cfg.githubRepo}\\`)`,\n    note ? `_${note}_\\n` : '',\n    '*Verification Checkboxes:*',\n    `${box(s.fetch)} 1. Fetch upstream \\`${cfg.upstreamBranch || 'development'}\\``,\n    `${box(s.deterministic)} 2. Deterministic Native-Change Lint`,\n    `${box(s.nondeterministic)} 3. Non-Deterministic AI/TS/ESLint Check`,\n    '',\n    '*Build & Version Strategy:*',\n    `• *Version Mode:* ${\n      s.updating\n        ? '🔄 *UPDATING* _(bumps version + Android versionCode)_'\n        : '♻️ *REPLACING* _(keeps current version)_'\n    }`,\n    `• *Platforms:* *${platforms}*`,\n    `• *EAS Profile:* \\`${s.profile}\\``,\n    '',\n    'Tap checkboxes below to toggle, or press *Launch Pipeline*:',\n  ]\n    .filter(Boolean)\n    .join('\\n');\n\n  const inline_keyboard = [\n    [{ text: `${box(s.fetch)} 1. Fetch Upstream ${cfg.upstreamBranch || 'development'}`, callback_data: encodeCb(s, 't0') }],\n    [{ text: `${box(s.deterministic)} 2. Deterministic Native Lint`, callback_data: encodeCb(s, 't1') }],\n    [{ text: `${box(s.nondeterministic)} 3. Non-Deterministic Check`, callback_data: encodeCb(s, 't2') }],\n    [{\n      text: s.updating ? '🔄 Mode: Updating (Bump Version)' : '♻️ Mode: Replacing (Keep Version)',\n      callback_data: encodeCb(s, 't3'),\n    }],\n    [\n      { text: `${box(s.android)} Android`, callback_data: encodeCb(s, 't5') },\n      { text: `${box(s.ios)} iOS`, callback_data: encodeCb(s, 't4') },\n    ],\n    [{ text: `📦 EAS Profile: ${s.profile} (tap to cycle)`, callback_data: encodeCb(s, 'prof') }],\n    [\n      { text: '🔍 Run Checks Only', callback_data: encodeCb(s, 'chk') },\n      { text: '🚀 Launch Pipeline', callback_data: encodeCb(s, 'run') },\n    ],\n  ];\n\n  return { text, reply_markup: { inline_keyboard } };\n}\n\nconst cb = update.callback_query;\nconst msg = update.message || cb?.message;\nconst chatId = String(msg?.chat?.id || '');\nconst messageId = String(msg?.message_id || '');\nconst fromId = String((cb?.from || update.message?.from)?.id || '');\n\nif (cfg.allowedTelegramUserId && String(cfg.allowedTelegramUserId).trim() !== '' && fromId !== String(cfg.allowedTelegramUserId).trim()) {\n  return [{\n    json: {\n      route: 'unauthorized',\n      chatId,\n      telegramBotToken: cfg.telegramBotToken,\n      text: '⛔ Unauthorized Telegram user ID.',\n    },\n  }];\n}\n\nif (cb && cb.data) {\n  const parts = String(cb.data).split(':');\n  let state = defaultState();\n  let action = 'init';\n  if (parts.length === 4 && parts[0] === 'ep' && parts[1].length === 6) {\n    const bits = parts[1].split('').map((c) => c === '1');\n    state = {\n      fetch: bits[0],\n      deterministic: bits[1],\n      nondeterministic: bits[2],\n      updating: bits[3],\n      ios: bits[4],\n      android: bits[5],\n      profile: CODE_TO_PROFILE[parts[2]] || 'production',\n    };\n    action = parts[3];\n  }\n\n  const keys = ['fetch', 'deterministic', 'nondeterministic', 'updating', 'ios', 'android'];\n  if (/^t[0-5]$/.test(action)) {\n    const idx = Number.parseInt(action[1], 10);\n    state[keys[idx]] = !state[keys[idx]];\n    const menu = renderMenu(state);\n    return [{\n      json: {\n        route: 'edit_menu',\n        chatId,\n        messageId,\n        callbackQueryId: cb.id,\n        telegramBotToken: cfg.telegramBotToken,\n        ...menu,\n      },\n    }];\n  }\n\n  if (action === 'prof') {\n    state.profile = PROFILE_ORDER[(PROFILE_ORDER.indexOf(state.profile) + 1) % PROFILE_ORDER.length];\n    const menu = renderMenu(state);\n    return [{\n      json: {\n        route: 'edit_menu',\n        chatId,\n        messageId,\n        callbackQueryId: cb.id,\n        telegramBotToken: cfg.telegramBotToken,\n        ...menu,\n      },\n    }];\n  }\n\n  if (action === 'chk' || action === 'run') {\n    if (action === 'chk') {\n      state.ios = false;\n      state.android = false;\n    }\n    const platforms =\n      state.android && state.ios\n        ? 'all'\n        : state.android\n          ? 'android'\n          : state.ios\n            ? 'ios'\n            : 'none';\n    return [{\n      json: {\n        route: 'dispatch_github',\n        chatId,\n        messageId,\n        callbackQueryId: cb.id,\n        cfg,\n        dispatchInputs: {\n          run_fetch: String(state.fetch),\n          run_deterministic_lint: String(state.deterministic),\n          run_nondeterministic_check: String(state.nondeterministic),\n          is_updating: String(state.updating),\n          platforms,\n          eas_profile: state.profile,\n          upstream_branch: cfg.upstreamBranch || 'development',\n          telegram_chat_id: chatId,\n          telegram_message_id: messageId,\n        },\n      },\n    }];\n  }\n}\n\nconst rawText = String(update.message?.text || '').trim();\nif (!rawText || /^\\/(start|pilot|build|menu)\\b/i.test(rawText)) {\n  const menu = renderMenu(defaultState(), 'Configure your Expo verification & build options:');\n  return [{\n    json: {\n      route: 'send_menu',\n      chatId,\n      telegramBotToken: cfg.telegramBotToken,\n      ...menu,\n    },\n  }];\n}\n\nreturn [{\n  json: {\n    route: 'ai_parse',\n    chatId,\n    messageId,\n    userMessage: rawText,\n    cfg,\n  },\n}];"
+      },
+      "id": "11111111-1111-4111-8111-111111111103",
+      "name": "Parse Telegram Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "send_menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Send Menu"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "edit_menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Edit Checkbox"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "ai_parse",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "AI Natural Language"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "dispatch_github",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Dispatch Build"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111104",
+      "name": "Route Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        900,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $json.telegramBotToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chatId, text: $json.text, parse_mode: 'Markdown', reply_markup: $json.reply_markup }) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111105",
+      "name": "Send Interactive Checkboxes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $json.telegramBotToken }}/editMessageText",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chatId, message_id: Number($json.messageId), text: $json.text, parse_mode: 'Markdown', reply_markup: $json.reply_markup }) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111106",
+      "name": "Update Checkboxes In-Place",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        270
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1/interactions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $json.cfg.geminiApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gemini-helium', system_instruction: 'Convert the user request for an Expo mobile build pipeline into ONLY a raw JSON object with keys: fetch (boolean, default true), deterministic (boolean, default true), nondeterministic (boolean, default true), updating (boolean, default true unless user says replacing/keep version/Apple rejected), ios (boolean), android (boolean), profile (\"production\" | \"preview\" | \"development\", default \"production\"), summary (1 short sentence confirming what you configured). If the user only wants to check/lint without building, set ios:false and android:false.', input: $json.userMessage }) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111107",
+      "name": "Gemini AI Intent Parser",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        430
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Parse Telegram Event').first().json;\nconst cfg = prev.cfg;\nconst resp = $input.first().json;\n\nconst PROFILE_TO_CODE = { production: 'p', preview: 'v', development: 'd' };\nfunction encodeCb(s, action) {\n  const bits = [s.fetch, s.deterministic, s.nondeterministic, s.updating, s.ios, s.android]\n    .map((v) => (v ? '1' : '0'))\n    .join('');\n  return `ep:${bits}:${PROFILE_TO_CODE[s.profile] || 'p'}:${action}`;\n}\n\n// Extract text from Gemini Interactions API response\nlet modelText = resp.output_text || '';\nif (!modelText && Array.isArray(resp.steps)) {\n  for (const step of resp.steps) {\n    if (step.type === 'model_output' && Array.isArray(step.content)) {\n      for (const part of step.content) {\n        if (part.type === 'text' && part.text) modelText += part.text;\n      }\n    }\n  }\n}\n\nlet parsed = {};\ntry {\n  const jsonMatch = modelText.match(/\\{[\\s\\S]*\\}/);\n  if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);\n} catch {\n  parsed = {};\n}\n\nconst state = {\n  fetch: typeof parsed.fetch === 'boolean' ? parsed.fetch : true,\n  deterministic: typeof parsed.deterministic === 'boolean' ? parsed.deterministic : true,\n  nondeterministic: typeof parsed.nondeterministic === 'boolean' ? parsed.nondeterministic : true,\n  updating: typeof parsed.updating === 'boolean' ? parsed.updating : true,\n  ios: typeof parsed.ios === 'boolean' ? parsed.ios : false,\n  android: typeof parsed.android === 'boolean' ? parsed.android : false,\n  profile: ['production', 'preview', 'development'].includes(parsed.profile)\n    ? parsed.profile\n    : 'production',\n};\n\nconst note = parsed.summary || 'AI pre-configured your options from your message. Review & tap Launch:';\nconst box = (b) => (b ? '✅' : '⬜');\nconst platformsLabel =\n  state.android && state.ios\n    ? 'Android + iOS (all)'\n    : state.android\n      ? 'Android only'\n      : state.ios\n        ? 'iOS only'\n        : 'None (Checks only)';\n\nconst text = [\n  `🤖 *Expo Pilot AI Assistant* (\\`${cfg.githubOwner}/${cfg.githubRepo}\\`)`,\n  `_${note}_`,\n  '',\n  '*Selected Checkboxes:*',\n  `${box(state.fetch)} 1. Fetch upstream \\`${cfg.upstreamBranch || 'development'}\\``,\n  `${box(state.deterministic)} 2. Deterministic Native-Change Lint`,\n  `${box(state.nondeterministic)} 3. Non-Deterministic AI/TS/ESLint Check`,\n  '',\n  '*Build & Version Strategy:*',\n  `• *Version Mode:* ${state.updating ? '🔄 *UPDATING* (Bump Version)' : '♻️ *REPLACING* (Keep Version)'}`,\n  `• *Platforms:* *${platformsLabel}*`,\n  `• *EAS Profile:* \\`${state.profile}\\``,\n].join('\\n');\n\nconst inline_keyboard = [\n  [{ text: `${box(state.fetch)} 1. Fetch Upstream ${cfg.upstreamBranch || 'development'}`, callback_data: encodeCb(state, 't0') }],\n  [{ text: `${box(state.deterministic)} 2. Deterministic Native Lint`, callback_data: encodeCb(state, 't1') }],\n  [{ text: `${box(state.nondeterministic)} 3. Non-Deterministic Check`, callback_data: encodeCb(state, 't2') }],\n  [{\n    text: state.updating ? '🔄 Mode: Updating (Bump Version)' : '♻️ Mode: Replacing (Keep Version)',\n    callback_data: encodeCb(state, 't3'),\n  }],\n  [\n    { text: `${box(state.android)} Android`, callback_data: encodeCb(state, 't5') },\n    { text: `${box(state.ios)} iOS`, callback_data: encodeCb(state, 't4') },\n  ],\n  [{ text: `📦 EAS Profile: ${state.profile} (tap to cycle)`, callback_data: encodeCb(state, 'prof') }],\n  [\n    { text: '🔍 Run Checks Only', callback_data: encodeCb(state, 'chk') },\n    { text: '🚀 Confirm & Launch', callback_data: encodeCb(state, 'run') },\n  ],\n];\n\nreturn [{\n  json: {\n    chatId: prev.chatId,\n    telegramBotToken: cfg.telegramBotToken,\n    text,\n    reply_markup: { inline_keyboard },\n  },\n}];"
+      },
+      "id": "11111111-1111-4111-8111-111111111108",
+      "name": "Build AI Pre-Filled Menu",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        430
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $json.telegramBotToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chatId, text: $json.text, parse_mode: 'Markdown', reply_markup: $json.reply_markup }) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111109",
+      "name": "Send AI Pre-Filled Checkboxes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        430
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $json.cfg.githubOwner }}/{{ $json.cfg.githubRepo }}/actions/workflows/expo-release-pilot.yml/dispatches",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.cfg.githubToken }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ref: $json.cfg.githubRef || 'main', inputs: $json.dispatchInputs }) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111110",
+      "name": "Trigger GitHub Actions Workflow",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $('Parse Telegram Event').first().json.cfg.telegramBotToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $('Parse Telegram Event').first().json.chatId, parse_mode: 'Markdown', text: '⏳ *Dispatched Expo Release Pilot* on `' + $('Parse Telegram Event').first().json.cfg.githubOwner + '/' + $('Parse Telegram Event').first().json.cfg.githubRepo + '`!\\n\\n• Platforms: `' + $('Parse Telegram Event').first().json.dispatchInputs.platforms + '`\\n• Mode: `' + ($('Parse Telegram Event').first().json.dispatchInputs.is_updating === 'true' ? 'UPDATING (bump version)' : 'REPLACING (keep version)') + '`\\n\\nI will send the native-lint report & EAS Build links here once finished.' }) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Confirm Dispatch in Telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1450,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "expo-pilot-callback",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111112",
+      "name": "GitHub Actions Callback Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        820
+      ],
+      "webhookId": "expo-pilot-github-callback"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cb-cfg-1",
+              "name": "telegramBotToken",
+              "value": "={{ $env.TELEGRAM_BOT_TOKEN || 'REPLACE_WITH_TELEGRAM_BOT_TOKEN' }}",
+              "type": "string"
+            },
+            {
+              "id": "cb-cfg-2",
+              "name": "defaultTelegramChatId",
+              "value": "={{ $env.DEFAULT_TELEGRAM_CHAT_ID || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111113",
+      "name": "Callback Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        430,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst cfg = $('Callback Config').first().json;\n\nconst statusIcon = body.status === 'success' ? '✅' : '❌';\nconst lines = [\n  `${statusIcon} *Expo Release Pilot Finished* (\\`${body.repository || ''}\\`)`,\n  `Branch: \\`${body.branch || 'main'}\\` · Status: *${String(body.status || '').toUpperCase()}*`,\n  '',\n];\n\nif (body.fetch && !body.fetch.skipped) {\n  lines.push(\n    `📥 *Upstream Fetch:* \\`${body.fetch.targetRef}\\` (${body.fetch.behind || 0} incoming commit(s))`\n  );\n} else {\n  lines.push('📥 *Upstream Fetch:* _Skipped_');\n}\n\nif (body.nativeLint && !body.nativeLint.skipped) {\n  const v = body.nativeLint.verdict;\n  const vIcon = v === 'NATIVE_REBUILD_REQUIRED' ? '🚨' : v === 'REVIEW_RECOMMENDED' ? '⚠️' : '✅';\n  lines.push(`${vIcon} *Deterministic Native Lint:* *${v}*`);\n  for (const f of (body.nativeLint.findings || []).slice(0, 5)) {\n    lines.push(`  • [${f.category}] \\`${f.subject}\\``);\n  }\n} else {\n  lines.push('🔬 *Deterministic Native Lint:* _Skipped_');\n}\n\nif (body.nonDeterministic && !body.nonDeterministic.skipped) {\n  const ai = body.nonDeterministic.aiReview;\n  lines.push(\n    `🧠 *Non-Deterministic Check:* *${body.nonDeterministic.overallStatus}*` +\n      (ai?.executed ? ` (Gemini Risk: *${ai.riskLevel}*)` : '')\n  );\n} else {\n  lines.push('🧠 *Non-Deterministic Check:* _Skipped_');\n}\n\nif (body.version && body.version.mode && body.version.mode !== 'checks-only') {\n  if (body.version.mode === 'updating') {\n    lines.push(\n      `🏷️ *Version (UPDATING):* \\`v${body.version.before?.version} -> v${body.version.after?.version}\\` ` +\n        `(Android code ` +\n        `${body.version.before?.androidVersionCode}->${body.version.after?.androidVersionCode}, ` +\n        `iOS build ${body.version.before?.iosBuildNumber}->${body.version.after?.iosBuildNumber})`\n    );\n  } else {\n    lines.push(\n      `🏷️ *Version (REPLACING):* Kept \\`v${body.version.after?.version}\\` (Android code ${body.version.after?.androidVersionCode}, iOS build ${body.version.after?.iosBuildNumber})`\n    );\n  }\n}\n\nconst buttons = [];\nif (body.runUrl) {\n  buttons.push([{ text: '🔗 View GitHub Actions Run', url: body.runUrl }]);\n}\nif (Array.isArray(body.easBuilds)) {\n  for (const b of body.easBuilds) {\n    const url = b.buildDetailsPageUrl || b.url;\n    if (url) {\n      buttons.push([{ text: `📦 Open EAS Build (${b.platform || 'app'})`, url }]);\n    }\n  }\n}\n\nreturn [{\n  json: {\n    chatId: body.telegramChatId || cfg.defaultTelegramChatId,\n    telegramBotToken: cfg.telegramBotToken,\n    text: lines.join('\\n'),\n    reply_markup: buttons.length > 0 ? { inline_keyboard: buttons } : undefined,\n  },\n}];"
+      },
+      "id": "11111111-1111-4111-8111-111111111114",
+      "name": "Format Build & Lint Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $json.telegramBotToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chatId, text: $json.text, parse_mode: 'Markdown', reply_markup: $json.reply_markup }) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111115",
+      "name": "Send Final Report to Telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $json.telegramBotToken || $json.cfg.telegramBotToken }}/answerCallbackQuery",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ callback_query_id: $json.callbackQueryId }) }}",
+        "options": {}
+      },
+      "id": "11111111-1111-4111-8111-111111111116",
+      "name": "Ack Telegram Button Tap",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        350
+      ]
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow Config": {
+      "main": [
+        [
+          {
+            "node": "Parse Telegram Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Telegram Event": {
+      "main": [
+        [
+          {
+            "node": "Route Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Action": {
+      "main": [
+        [
+          {
+            "node": "Send Interactive Checkboxes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Checkboxes In-Place",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ack Telegram Button Tap",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gemini AI Intent Parser",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trigger GitHub Actions Workflow",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ack Telegram Button Tap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini AI Intent Parser": {
+      "main": [
+        [
+          {
+            "node": "Build AI Pre-Filled Menu",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build AI Pre-Filled Menu": {
+      "main": [
+        [
+          {
+            "node": "Send AI Pre-Filled Checkboxes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger GitHub Actions Workflow": {
+      "main": [
+        [
+          {
+            "node": "Confirm Dispatch in Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GitHub Actions Callback Webhook": {
+      "main": [
+        [
+          {
+            "node": "Callback Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Callback Config": {
+      "main": [
+        [
+          {
+            "node": "Format Build & Lint Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Build & Lint Report": {
+      "main": [
+        [
+          {
+            "node": "Send Final Report to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

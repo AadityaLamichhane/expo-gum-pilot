@@ -1,43 +1,46 @@
 # 🚀 Expo Gum Pilot (`expo-gum-pilot`)
 
-Interactive **[Charm `gum`](https://github.com/charmbracelet/gum)** CLI & deterministic native-change linter for forked/team **Expo & React Native** projects.
+On-demand **Telegram + n8n AI/Checkbox Cloud Automation** AND interactive local **[Charm `gum`](https://github.com/charmbracelet/gum) CLI** for forked/team **Expo & React Native** projects.
 
-It automates your pre-build release checklist in one interactive terminal flow (plus a `--ci` headless mode for scheduled checks):
-
-1. **Fetch Upstream `development`** — Automatically detects your fork's upper origin (`upstream`, or auto-registers `upstream` from GitHub fork metadata via `gh`) and fetches `development`.
-2. **Deterministic Native-Change Lint *(skippable)*** — Combines **Static Git-Object Native Surface Analysis** + **`@expo/fingerprint`** to tell you with 100% deterministic certainty whether incoming changes break existing native binaries / OTA updates.
-3. **Non-Deterministic Change Check *(skippable)*** — Runs **Gemini AI Diff Crash Analysis** (`@google/genai` with `gemini-helium`) alongside `expo-doctor`, `tsc --noEmit`, and `npm run lint`.
-4. **Target Platform Checkboxes** — Multi-select **Android**, **iOS**, **both**, or **neither** (to run checks only).
-5. **Updating vs. Replacing Toggle *(default: `Updating = true`)***:
-   - **Updating (`true`, default)**: Automatically bumps `expo.version`, `expo.android.versionCode` (required because Google Play rejects equal/lower version codes), and `expo.ios.buildNumber`.
-   - **Replacing (`false`)**: Keeps `version`, `versionCode`, and `buildNumber` unchanged (useful when re-building after an Apple App Store review rejection or replacing an internal build).
+Run the exact same deterministic native-change linter, AI diff check, `Updating` vs. `Replacing` version manager, and iOS/Android **EAS Build** dispatcher **either from Telegram (via n8n + GitHub Actions) OR locally in your terminal (via `gum`)** — with **no recurring cron timers required**.
 
 ---
 
-## 🔍 What Deterministic Lint Checks Native Breakage in Expo?
+## ✨ What It Automates
 
-In Expo / React Native, **ESLint cannot detect native binary breakage** because ESLint only parses JS/TS syntax. The industry-standard deterministic approach combines two layers — both built into `src/native-lint.mjs`:
-
-1. **Static Git-Object Native Surface Diff** *(works immediately after `git fetch` before you even merge or `npm install`)*
-2. **`@expo/fingerprint`** *(official Expo deterministic native runtime hasher when `node_modules` is installed)*
-
-### Exact Changes That Crash Existing Native Binaries (Require `eas build`, Not OTA)
-
-| Category | What Breaks the Native Layer | Why It Crashes |
-| --- | --- | --- |
-| **Core SDKs (`package.json`)** | Bumping `expo`, `react-native`, `expo-modules-core`, `expo-dev-client`, or `expo-updates` | Alters JSI / TurboModule / Fabric C++ ABI between JS bundle and native runtime |
-| **Native Packages (`package.json`)** | Adding, removing, or changing versions of modules containing `expo-module.config.json`, `*.podspec`, `android/build.gradle`, `ios/`, `react-native.config.js`, or `codegenConfig` (e.g. `expo-camera`, `@shopify/react-native-skia`, `react-native-reanimated`) | JS calls `requireNativeModule(...)` or `TurboModuleRegistry.getEnforcing(...)` for symbols missing in the installed binary |
-| **Expo Config (`app.json` / `app.config.*`)** | Edits to `plugins`, `sdkVersion`, `runtimeVersion`, `newArchEnabled`, `scheme`, `ios.entitlements`, `ios.infoPlist`, `ios.bundleIdentifier`, `android.permissions`, `android.intentFilters`, `android.package`, `icon`, `splash`, or `expo.version` when `runtimeVersion.policy === "appVersion"` | Baked into `Info.plist`, `AndroidManifest.xml`, entitlements, and native resources only at prebuild/compile time |
-| **Bare Native Trees** | Any file modified under `ios/**` or `android/**` | Swift/Obj-C/Kotlin/Java/Gradle/Podfile changes only take effect after compiling a new `.ipa` / `.aab` |
-| **Native Patches & Build Hooks** | Changes in `patches/**` (`patch-package`), `eas.json` build environments, or Reanimated/worklet Babel/Metro plugins | Modifies compiled native vendor code or worklet serialization |
-
-*(Pure-JS dependency changes — such as `zod`, `axios`, `zustand`, `dayjs`, or `@react-navigation/*` JS routers when peer native modules didn't change — are automatically recognized as **`SAFE_JS_ONLY`**.)*
+1. **Fetch Upstream `development`** *(skippable)* — Fetches `development` from your fork's upper origin (`upstream`, or auto-registers `upstream` from GitHub fork metadata via `gh`).
+2. **Deterministic Native-Change Lint** *(skippable)* — Combines **Static Git-Object Native Surface Analysis** + **`@expo/fingerprint`** to deterministically verify whether incoming changes will crash existing native binaries / OTA updates.
+3. **Non-Deterministic Change Check** *(skippable)* — Runs **Gemini AI Diff Crash Analysis** (`@google/genai` with `gemini-helium`) alongside `expo-doctor`, `tsc --noEmit`, and `npm run lint`.
+4. **Target Platform Multi-Select** — Choose **Android**, **iOS**, **both**, or **none** (checks only).
+5. **Updating vs. Replacing Toggle** *(default: `Updating = true`)*:
+   - **Updating (`true`, default)**: Automatically bumps `expo.version`, `expo.android.versionCode` *(Google Play rejects equal or lower `versionCode` on upgrades)*, and `expo.ios.buildNumber`.
+   - **Replacing (`false`)**: Keeps `version`, `versionCode`, and `buildNumber` unchanged *(useful when re-building after an Apple App Store review rejection or replacing an internal binary)*.
 
 ---
 
-## ⚡ Quick Install & Local Sync
+## 🤖 Mode 1: Telegram + n8n Cloud Integration (Chat AI Agent + Inline Checkboxes)
 
-Clone this repository once on your local machine and run `./install.sh`:
+Trigger everything from **Telegram** without opening your laptop:
+- Send `/pilot` in Telegram to get **live inline checkboxes & toggle buttons** right inside chat (`[✅] Fetch`, `[✅] Deterministic Native Lint`, `[✅] Non-Deterministic Check`, `[🔄 Mode: Updating]` ↔ `[♻️ Mode: Replacing]`, `[✅ Android]`, `[✅ iOS]`, `[🚀 Launch Pipeline]`).
+- Or **tell the AI Agent in plain English** in Telegram (e.g., *"fetch dev, check native changes, keep version since Apple rejected it, and build iOS only"*) — Gemini (`gemini-helium`) pre-fills the checkboxes and dispatches **GitHub Actions (`workflow_dispatch`) + EAS Build**, then sends the full report + clickable EAS Build links back to Telegram!
+
+### Quick Cloud Setup (3 Steps)
+
+1. **Install the GitHub Action into your Expo repo** (e.g. `Mobile`):
+   ```bash
+   expo-pilot --init-github-action --repo /path/to/Mobile
+   ```
+   Commit & push `.github/workflows/expo-release-pilot.yml`, then add `EXPO_TOKEN`, `GEMINI_API_KEY`, and `N8N_CALLBACK_WEBHOOK_URL` to your repo's GitHub Actions Secrets.
+2. **Import [`n8n/telegram-expo-pilot.workflow.json`](./n8n/telegram-expo-pilot.workflow.json)** into n8n (`Import from File...`).
+3. Fill in your BotFather token, GitHub repo (`AadityaLamichhane/Mobile`), GitHub PAT, and Gemini API key in the **`Workflow Config`** node and activate!
+
+👉 **Full step-by-step guide:** [`n8n/README.md`](./n8n/README.md)
+
+---
+
+## 🖥️ Mode 2: Local Interactive Charm `gum` CLI
+
+Clone & link `expo-pilot` locally so you can run or maintain it directly from your terminal anytime:
 
 ```bash
 git clone https://github.com/AadityaLamichhane/expo-gum-pilot.git
@@ -45,9 +48,14 @@ cd expo-gum-pilot
 ./install.sh
 ```
 
-`install.sh` checks/installs Charm `gum`, installs npm dependencies, and symlinks `expo-pilot` into `~/.local/bin/expo-pilot`.
+Then run inside any Expo checkout:
 
-To pull future updates locally anytime:
+```bash
+cd /path/to/Mobile
+expo-pilot
+```
+
+To pull updates locally anytime:
 
 ```bash
 git -C /path/to/expo-gum-pilot pull
@@ -55,42 +63,19 @@ git -C /path/to/expo-gum-pilot pull
 
 ---
 
-## 🖥️ Usage
+## 🔍 What Deterministic Lint Checks Native Breakage in Expo?
 
-Run `expo-pilot` directly inside your Expo project directory (for example, inside your `Mobile` checkout):
+ESLint only checks JS/TS syntax and **cannot** detect native runtime breakage. `src/native-lint.mjs` combines **Static Git-Object Native Surface Analysis** *(works immediately after `git fetch`, before merging or `npm install`)* with **`@expo/fingerprint`**:
 
-```bash
-cd /path/to/your-expo-app
-expo-pilot
-```
+| Category | What Breaks the Native Layer | Why It Crashes |
+| --- | --- | --- |
+| **Core SDKs (`package.json`)** | Bumping `expo`, `react-native`, `expo-modules-core`, `expo-dev-client`, or `expo-updates` | Alters JSI / TurboModule / Fabric C++ ABI between JS bundle and native runtime |
+| **Native Packages (`package.json`)** | Adding, removing, or changing versions of modules containing `expo-module.config.json`, `*.podspec`, `android/build.gradle`, `ios/`, `react-native.config.js`, or `codegenConfig` (e.g. `expo-camera`, `@shopify/react-native-skia`, `react-native-reanimated`) | JS calls `requireNativeModule(...)` / `TurboModuleRegistry.getEnforcing(...)` for symbols missing in the installed binary |
+| **Expo Config (`app.json` / `app.config.*`)** | Edits to `plugins`, `sdkVersion`, `runtimeVersion`, `newArchEnabled`, `scheme`, `ios.entitlements`, `ios.infoPlist`, `ios.bundleIdentifier`, `android.permissions`, `android.intentFilters`, `android.package`, `icon`, `splash`, or `expo.version` when `runtimeVersion.policy === "appVersion"` | Baked into `Info.plist`, `AndroidManifest.xml`, entitlements, and native resources only at prebuild/compile time |
+| **Bare Native Trees** | Any file modified under `ios/**` or `android/**` | Swift/Obj-C/Kotlin/Java/Gradle/Podfile changes require compiling a new `.ipa` / `.aab` |
+| **Native Patches & Build Hooks** | Changes in `patches/**` (`patch-package`), `eas.json` build profiles, or Reanimated/worklet Babel/Metro plugins | Modifies compiled native vendor code or worklet serialization |
 
-Or point `--repo` at your Expo project from anywhere:
-
-```bash
-expo-pilot --repo ~/projects/Mobile --branch development
-```
-
-### Optional Flags
-
-```text
---repo <dir>         Target Expo repository path (default: current directory)
---remote <name>      Upstream remote name (default: auto-detect 'upstream' or GitHub fork parent)
---branch <name>      Target upstream branch to fetch & lint (default: development)
---dry-run            Preview version bumps and EAS Build commands without modifying files
---no-fetch           Skip network fetch and compare against local remote-tracking refs
---ci                 Run non-interactively (Fetch + Deterministic Lint + Non-Deterministic Check)
---json               Emit structured JSON report in --ci mode
-```
-
-### Enabling Gemini AI Non-Deterministic Diff Analysis
-
-Export `GEMINI_API_KEY` in your shell profile (`~/.zshrc` or `~/.bashrc`) to enable AI runtime crash analysis during Step 3:
-
-```bash
-export GEMINI_API_KEY="your-api-key"
-```
-
-*(If `GEMINI_API_KEY` is unset, Step 3 still runs `expo-doctor`, `tsc --noEmit`, and `npm run lint` and cleanly skips the AI step.)*
+*(Pure-JS dependency changes like `zod`, `axios`, `zustand`, `dayjs`, or `@react-navigation/*` JS routers are automatically recognized as **`SAFE_JS_ONLY`**.)*
 
 ---
 

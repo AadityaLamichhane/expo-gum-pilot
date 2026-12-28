@@ -1,0 +1,266 @@
+name: Expo Release Pilot (n8n + Telegram Cloud Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_fetch:
+        description: "1. Fetch upstream development branch"
+        required: false
+        default: "true"
+        type: string
+      run_deterministic_lint:
+        description: "2. Run deterministic native-change lint (@expo/fingerprint + native diff)"
+        required: false
+        default: "true"
+        type: string
+      run_nondeterministic_check:
+        description: "3. Run non-deterministic check (Gemini AI diff + TS/ESLint/Expo Doctor)"
+        required: false
+        default: "true"
+        type: string
+      is_updating:
+        description: "Updating existing app? (true = bump version/versionCode/buildNumber, false = Replacing)"
+        required: false
+        default: "true"
+        type: string
+      platforms:
+        description: "Target build platforms: none | android | ios | all"
+        required: false
+        default: "none"
+        type: string
+      eas_profile:
+        description: "EAS Build profile (production | preview | development)"
+        required: false
+        default: "production"
+        type: string
+      upstream_branch:
+        description: "Upstream branch name to fetch & compare"
+        required: false
+        default: "development"
+        type: string
+      merge_upstream:
+        description: "Merge fetched upstream branch before building"
+        required: false
+        default: "false"
+        type: string
+      telegram_chat_id:
+        description: "Telegram chat ID (passed automatically by n8n)"
+        required: false
+        default: ""
+        type: string
+      telegram_message_id:
+        description: "Telegram trigger message ID (passed automatically by n8n)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  expo-pilot:
+    name: Expo Lint, Version & EAS Build
+    runs-on: ubuntu-latest
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      UPSTREAM_REPO_URL: ${{ secrets.UPSTREAM_REPO_URL }}
+      UPSTREAM_GH_PAT: ${{ secrets.UPSTREAM_GH_PAT }}
+      N8N_CALLBACK_WEBHOOK_URL: ${{ secrets.N8N_CALLBACK_WEBHOOK_URL }}
+    steps:
+      - name: Checkout Expo repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_GH_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Expo project dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci || npm install
+          elif [ -f yarn.lock ]; then
+            yarn install
+          elif [ -f pnpm-lock.yaml ]; then
+            corepack enable && pnpm install
+          else
+            npm install
+          fi
+
+      - name: Setup Expo EAS CLI (when building iOS/Android)
+        if: ${{ inputs.platforms != 'none' && inputs.platforms != '' }}
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Clone expo-gum-pilot toolkit
+        run: |
+          git clone --depth=1 https://github.com/AadityaLamichhane/expo-gum-pilot.git /tmp/expo-gum-pilot
+          (cd /tmp/expo-gum-pilot && npm install --no-audit --no-fund)
+
+      - name: Configure & Fetch Upstream Branch
+        id: fetch_step
+        run: |
+          BASE_SHA="$(git rev-parse HEAD)"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          BRANCH="${{ inputs.upstream_branch || 'development' }}"
+
+          if [ "${{ inputs.run_fetch }}" = "true" ]; then
+            if [ -n "$UPSTREAM_REPO_URL" ]; then
+              AUTH_URL="$UPSTREAM_REPO_URL"
+              if [ -n "$UPSTREAM_GH_PAT" ] && [[ "$UPSTREAM_REPO_URL" == https://github.com/* ]]; then
+                AUTH_URL="${UPSTREAM_REPO_URL/https:\/\/github.com\//https:\/\/x-access-token:${UPSTREAM_GH_PAT}@github.com\/}"
+              fi
+              git remote remove upstream 2>/dev/null || true
+              git remote add upstream "$AUTH_URL"
+            fi
+
+            node /tmp/expo-gum-pilot/src/git-upstream.mjs --repo "$PWD" --branch "$BRANCH" --json > /tmp/fetch-report.json
+            TARGET_REF="$(jq -r '.targetRef' /tmp/fetch-report.json)"
+            echo "target_ref=$TARGET_REF" >> "$GITHUB_OUTPUT"
+
+            if [ "${{ inputs.merge_upstream }}" = "true" ]; then
+              git config user.name "expo-gum-pilot[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git merge --no-edit "$TARGET_REF"
+            fi
+          else
+            echo '{"skipped":true}' > /tmp/fetch-report.json
+            if git rev-parse --verify "origin/$BRANCH" >/dev/null 2>&1; then
+              echo "target_ref=origin/$BRANCH" >> "$GITHUB_OUTPUT"
+            else
+              echo "target_ref=HEAD" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Run Deterministic Native-Change Lint
+        id: native_lint
+        run: |
+          if [ "${{ inputs.run_deterministic_lint }}" = "true" ]; then
+            node /tmp/expo-gum-pilot/src/native-lint.mjs \
+              --repo "$PWD" \
+              --base "${{ steps.fetch_step.outputs.base_sha }}" \
+              --target "${{ steps.fetch_step.outputs.target_ref }}" \
+              --json > /tmp/native-lint.json
+            node /tmp/expo-gum-pilot/src/native-lint.mjs \
+              --repo "$PWD" \
+              --base "${{ steps.fetch_step.outputs.base_sha }}" \
+              --target "${{ steps.fetch_step.outputs.target_ref }}"
+          else
+            echo '{"skipped":true,"verdict":"SKIPPED","breakingCount":0,"warningCount":0,"findings":[]}' > /tmp/native-lint.json
+          fi
+
+      - name: Run Non-Deterministic Checks (Gemini AI + TS/ESLint/Expo Doctor)
+        id: nondet_check
+        run: |
+          if [ "${{ inputs.run_nondeterministic_check }}" = "true" ]; then
+            node /tmp/expo-gum-pilot/src/nondeterministic.mjs \
+              --repo "$PWD" \
+              --base "${{ steps.fetch_step.outputs.base_sha }}" \
+              --target "${{ steps.fetch_step.outputs.target_ref }}" \
+              --json > /tmp/nondet-report.json
+            node /tmp/expo-gum-pilot/src/nondeterministic.mjs \
+              --repo "$PWD" \
+              --base "${{ steps.fetch_step.outputs.base_sha }}" \
+              --target "${{ steps.fetch_step.outputs.target_ref }}"
+          else
+            echo '{"skipped":true,"overallStatus":"SKIPPED"}' > /tmp/nondet-report.json
+          fi
+
+      - name: Apply Version Strategy (Updating vs. Replacing) & Trigger EAS Build
+        id: build_step
+        run: |
+          PLATFORMS="${{ inputs.platforms || 'none' }}"
+          if [ "$PLATFORMS" = "none" ] || [ -z "$PLATFORMS" ]; then
+            echo '{"mode":"checks-only","changed":false}' > /tmp/version-report.json
+            echo '[]' > /tmp/eas-builds.json
+            exit 0
+          fi
+
+          if [ "$PLATFORMS" = "all" ]; then
+            PLATFORM_CSV="android,ios"
+          else
+            PLATFORM_CSV="$PLATFORMS"
+          fi
+
+          if [ "${{ inputs.is_updating }}" = "true" ]; then
+            node /tmp/expo-gum-pilot/src/version-manager.mjs \
+              --repo "$PWD" \
+              --updating \
+              --platforms "$PLATFORM_CSV" \
+              --json > /tmp/version-report.json
+
+            git config user.name "expo-gum-pilot[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if ! git diff --quiet; then
+              NEW_VER="$(jq -r '.after.version' /tmp/version-report.json)"
+              NEW_VC="$(jq -r '.after.androidVersionCode' /tmp/version-report.json)"
+              NEW_BN="$(jq -r '.after.iosBuildNumber' /tmp/version-report.json)"
+              git add app.json package.json app.config.* 2>/dev/null || git add -u
+              git commit -m "chore(release): bump Expo version to v${NEW_VER} (android:${NEW_VC}, ios:${NEW_BN}) [skip ci]"
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+            fi
+          else
+            node /tmp/expo-gum-pilot/src/version-manager.mjs \
+              --repo "$PWD" \
+              --replacing \
+              --platforms "$PLATFORM_CSV" \
+              --json > /tmp/version-report.json
+          fi
+
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "EXPO_TOKEN secret is not set; skipping remote EAS Build call." >&2
+            echo '[{"error":"EXPO_TOKEN secret missing in GitHub repository"}]' > /tmp/eas-builds.json
+            exit 1
+          fi
+
+          eas build \
+            --platform "$PLATFORMS" \
+            --profile "${{ inputs.eas_profile || 'production' }}" \
+            --non-interactive \
+            --no-wait \
+            --json > /tmp/eas-builds.json
+
+      - name: Send Summary Report Back to n8n / Telegram
+        if: always()
+        run: |
+          if [ -z "$N8N_CALLBACK_WEBHOOK_URL" ]; then
+            echo "N8N_CALLBACK_WEBHOOK_URL not configured; skipping webhook callback."
+            exit 0
+          fi
+
+          node -e '
+            const fs = require("node:fs");
+            const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return null; } };
+            const payload = {
+              status: "${{ job.status }}",
+              repository: "${{ github.repository }}",
+              branch: "${{ github.ref_name }}",
+              runUrl: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+              telegramChatId: "${{ inputs.telegram_chat_id }}",
+              telegramMessageId: "${{ inputs.telegram_message_id }}",
+              inputs: {
+                runFetch: "${{ inputs.run_fetch }}" === "true",
+                runDeterministicLint: "${{ inputs.run_deterministic_lint }}" === "true",
+                runNonDeterministicCheck: "${{ inputs.run_nondeterministic_check }}" === "true",
+                isUpdating: "${{ inputs.is_updating }}" === "true",
+                platforms: "${{ inputs.platforms }}",
+                easProfile: "${{ inputs.eas_profile }}"
+              },
+              fetch: readJson("/tmp/fetch-report.json"),
+              nativeLint: readJson("/tmp/native-lint.json"),
+              nonDeterministic: readJson("/tmp/nondet-report.json"),
+              version: readJson("/tmp/version-report.json"),
+              easBuilds: readJson("/tmp/eas-builds.json")
+            };
+            fs.writeFileSync("/tmp/n8n-callback-payload.json", JSON.stringify(payload));
+          '
+
+          curl -fsSL -X POST "$N8N_CALLBACK_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            --data @/tmp/n8n-callback-payload.json || echo "Webhook callback returned non-2xx"
